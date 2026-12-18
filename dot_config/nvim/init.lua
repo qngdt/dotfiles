@@ -12,7 +12,6 @@ vim.g.have_nerd_font = true
 
 -- Make line numbers default
 vim.opt.number = true
-vim.opt.relativenumber = false
 
 -- Enable mouse mode, can be useful for resizing splits for example!
 vim.opt.mouse = "a"
@@ -72,11 +71,9 @@ vim.opt.termguicolors = true
 -- Indentation size
 vim.opt.shiftwidth = 2
 vim.opt.tabstop = 2
-vim.opt.autoindent = true
 vim.opt.copyindent = true
 
 -- Line wrap
-vim.opt.wrap = true
 vim.opt.linebreak = true
 
 -- Folding
@@ -94,11 +91,6 @@ vim.api.nvim_create_user_command("W", "w", {})
 vim.api.nvim_create_user_command("Q", "q", {})
 vim.api.nvim_create_user_command("Qa", "qa", {})
 
--- LspLog (removed from nvim-lspconfig on Neovim 0.12+)
-vim.api.nvim_create_user_command("LspLog", function()
-	vim.cmd.tabnew(vim.lsp.log.get_filename())
-end, { desc = "Open LSP log file" })
-
 -- Copy current buffer path to clipboard
 vim.api.nvim_create_user_command(
 	"CopyRelPath",
@@ -111,19 +103,17 @@ vim.api.nvim_create_user_command(
 	{ desc = "Copy the absolute path of the current buffer" }
 )
 
--- Set highlight on search, but clear on pressing <Esc> in normal mode
-vim.opt.hlsearch = true
-vim.keymap.set("n", "<Esc>", "<cmd>nohlsearch<CR>", { silent = true })
+-- Clear search highlights and multicursors on <Esc> (<C-l> is used by vim-tmux-navigator)
+local mc_ns = vim.api.nvim_create_namespace("nvim.multicursor")
+vim.keymap.set("n", "<Esc>", function()
+	vim.cmd.nohlsearch()
+	vim.api.nvim_buf_clear_namespace(0, mc_ns, 0, -1)
+end, { silent = true, desc = "Clear search highlights and multicursors" })
 
 -- Buffer keymaps
-vim.keymap.set(
-	"n",
-	"<leader><leader>",
-	":b#<CR>",
-	{ desc = "Switch to the previous buffer", noremap = true, silent = true }
-)
-vim.keymap.set("n", "<Tab>", ":bnext<CR>", { noremap = true, silent = true })
-vim.keymap.set("n", "<S-Tab>", ":bprevious<CR>", { noremap = true, silent = true })
+vim.keymap.set("n", "<leader><leader>", ":b#<CR>", { desc = "Switch to the previous buffer", silent = true })
+vim.keymap.set("n", "<Tab>", ":bnext<CR>", { silent = true })
+vim.keymap.set("n", "<S-Tab>", ":bprevious<CR>", { silent = true })
 
 -- Diagnostic Config & Keymaps
 vim.diagnostic.config({
@@ -133,14 +123,18 @@ vim.diagnostic.config({
 	underline = { severity = vim.diagnostic.severity.ERROR },
 	virtual_text = true,
 	virtual_lines = false,
-	jump = { float = true },
+	jump = {
+		on_jump = function(_, bufnr)
+			vim.diagnostic.open_float({ bufnr = bufnr, scope = "cursor", focus = false })
+		end,
+	},
 })
 vim.keymap.set("n", "<leader>em", vim.diagnostic.open_float, { desc = "Show diagnostic [E]rror [M]essages" })
 vim.keymap.set("n", "<leader>q", vim.diagnostic.setqflist, { desc = "Open diagnostic [Q]uickfix list" })
 
 -- Tab navigation
-vim.keymap.set("n", "]t", ":tabnext<CR>", { desc = "Move to the next tab", noremap = true, silent = true })
-vim.keymap.set("n", "[t", ":tabprevious<CR>", { desc = "Move to the previous tab", noremap = true, silent = true })
+vim.keymap.set("n", "]t", ":tabnext<CR>", { desc = "Move to the next tab", silent = true })
+vim.keymap.set("n", "[t", ":tabprevious<CR>", { desc = "Move to the previous tab", silent = true })
 
 -- Cursor navigation
 vim.keymap.set("i", "jk", "<ESC>", { desc = "Press jk fast to exit insert mode" })
@@ -164,7 +158,7 @@ vim.api.nvim_create_autocmd("TextYankPost", {
 	desc = "Highlight when yanking (copying) text",
 	group = vim.api.nvim_create_augroup("kickstart-highlight-yank", { clear = true }),
 	callback = function()
-		vim.highlight.on_yank()
+		vim.hl.hl_op()
 	end,
 })
 
@@ -381,51 +375,59 @@ vim.api.nvim_create_autocmd("LspAttach", {
 	group = vim.api.nvim_create_augroup("kickstart-lsp-attach", { clear = true }),
 	callback = function(event)
 		local map = function(keys, func, desc)
-			vim.keymap.set("n", keys, func, { buffer = event.buf, desc = "LSP: " .. desc })
+			vim.keymap.set("n", keys, func, { buf = event.buf, desc = "LSP: " .. desc })
 		end
 		local imap = function(keys, func, desc)
-			vim.keymap.set("i", keys, func, { buffer = event.buf, desc = "LSP: " .. desc })
+			vim.keymap.set("i", keys, func, { buf = event.buf, desc = "LSP: " .. desc })
 		end
 
 		map("gh", vim.lsp.buf.hover, "Hover Documentation")
 		imap("<C-k>", vim.lsp.buf.signature_help, "Hover Signature Help")
 
 		local client = vim.lsp.get_client_by_id(event.data.client_id)
-		if client and client.server_capabilities.documentHighlightProvider then
+		if client and client:supports_method("textDocument/documentHighlight") then
+			local highlight_augroup = vim.api.nvim_create_augroup("kickstart-lsp-highlight", { clear = false })
+			vim.api.nvim_clear_autocmds({ group = highlight_augroup, buf = event.buf })
 			vim.api.nvim_create_autocmd({ "CursorHold", "CursorHoldI" }, {
-				buffer = event.buf,
+				buf = event.buf,
+				group = highlight_augroup,
 				callback = vim.lsp.buf.document_highlight,
 			})
 			vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI" }, {
-				buffer = event.buf,
+				buf = event.buf,
+				group = highlight_augroup,
 				callback = vim.lsp.buf.clear_references,
+			})
+			local detach_augroup = vim.api.nvim_create_augroup("kickstart-lsp-detach", { clear = false })
+			vim.api.nvim_clear_autocmds({ group = detach_augroup, buf = event.buf })
+			vim.api.nvim_create_autocmd("LspDetach", {
+				group = detach_augroup,
+				buf = event.buf,
+				callback = function(detach_ev)
+					vim.lsp.buf.clear_references()
+					vim.api.nvim_clear_autocmds({ group = highlight_augroup, buf = detach_ev.buf })
+				end,
 			})
 		end
 	end,
 })
 
-local capabilities = require("blink.cmp").get_lsp_capabilities()
+vim.lsp.config("*", {
+	capabilities = require("blink.cmp").get_lsp_capabilities(),
+})
 
--- Only specify a package name when it differs from the LSP config name.
-local servers = {
-	lua_ls = { package = "lua-language-server" },
-	bashls = { package = "bash-language-server" },
-	sqlls = {},
-	tsc = {},
-	gopls = {},
-	ruff = {},
+-- Only map a server to a package name when they differ.
+local server_packages = {
+	lua_ls = "lua-language-server",
+	bashls = "bash-language-server",
 }
-
+local servers = { "lua_ls", "bashls", "sqlls", "tsc", "gopls", "ruff" }
 local ensure_installed = { "stylua", "gofumpt", "goimports" }
-
-for name, spec in pairs(servers) do
-	ensure_installed[#ensure_installed + 1] = spec.package or name
-	vim.lsp.config(name, vim.tbl_deep_extend("force", {
-		capabilities = capabilities,
-	}, spec.opts or {}))
+for _, name in ipairs(servers) do
+	ensure_installed[#ensure_installed + 1] = server_packages[name] or name
 end
-vim.lsp.enable(vim.tbl_keys(servers))
 
+vim.lsp.enable(servers)
 require("mason-tool-installer").setup({ ensure_installed = ensure_installed })
 
 -- conform.nvim
@@ -480,7 +482,6 @@ ai.setup({
 	},
 })
 require("mini.bufremove").setup()
-require("mini.comment").setup()
 require("mini.icons").setup()
 require("mini.indentscope").setup({
 	draw = { animation = require("mini.indentscope").gen_animation.none() },
@@ -507,7 +508,7 @@ require("mini.diff").setup({
 	},
 })
 
-vim.keymap.set("n", "<leader>go", MiniDiff.toggle_overlay, { noremap = true, desc = "Toggle [G]it [O]verlay" })
+vim.keymap.set("n", "<leader>go", MiniDiff.toggle_overlay, { desc = "Toggle [G]it [O]verlay" })
 
 local hipatterns = require("mini.hipatterns")
 hipatterns.setup({
@@ -534,8 +535,7 @@ local minifiles_toggle = function()
 		MiniFiles.open(path)
 	end
 end
-vim.keymap.set("n", "<leader>fe", minifiles_toggle, { noremap = true, desc = "Toggle [F]ile [E]xplorer" })
-vim.keymap.set("n", "<leader>ef", minifiles_toggle, { noremap = true, desc = "[E]xplore [F]iles" })
+vim.keymap.set("n", { "<leader>fe", "<leader>ef" }, minifiles_toggle, { desc = "Toggle [F]ile [E]xplorer" })
 
 -- nvim-treesitter
 require("nvim-treesitter").install({
@@ -597,13 +597,6 @@ for prefix, methods in pairs(movements) do
 		end)
 	end
 end
-
--- vim-tmux-navigator keymaps (plugin is already loaded; define keys explicitly)
-vim.keymap.set("n", "<c-h>", "<cmd><C-U>TmuxNavigateLeft<cr>")
-vim.keymap.set("n", "<c-j>", "<cmd><C-U>TmuxNavigateDown<cr>")
-vim.keymap.set("n", "<c-k>", "<cmd><C-U>TmuxNavigateUp<cr>")
-vim.keymap.set("n", "<c-l>", "<cmd><C-U>TmuxNavigateRight<cr>")
-vim.keymap.set("n", "<c-\\>", "<cmd><C-U>TmuxNavigatePrevious<cr>")
 
 local local_config = vim.fn.stdpath("config") .. "/local.lua"
 if vim.uv.fs_stat(local_config) then
